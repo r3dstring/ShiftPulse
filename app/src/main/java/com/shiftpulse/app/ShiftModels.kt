@@ -36,6 +36,38 @@ data class ParsedSchedule(
     val employees: List<EmployeeRoster>
 )
 
+data class OcrDraftEmployee(
+    val name: String,
+    val role: String,
+    val columnShifts: Map<Int, String>
+)
+
+data class OcrDraftRoster(
+    val fileName: String,
+    val detectedStartDate: LocalDate,
+    val columnCount: Int,
+    val hasExplicitDateHeader: Boolean,
+    val employees: List<OcrDraftEmployee>
+) {
+    fun toParsedSchedule(startDate: LocalDate): ParsedSchedule {
+        val mapped = employees.map { emp ->
+            val shiftMap = linkedMapOf<LocalDate, String>()
+            for (col in 0 until columnCount) {
+                val code = emp.columnShifts[col]
+                if (!code.isNullOrBlank() && code != "--") {
+                    shiftMap[startDate.plusDays(col.toLong())] = code
+                }
+            }
+            EmployeeRoster(name = emp.name, role = emp.role, shifts = shiftMap)
+        }
+        return ParsedSchedule(
+            fileName = fileName,
+            referenceMonth = YearMonth.from(startDate),
+            employees = mapped
+        )
+    }
+}
+
 data class ReminderSettings(
     val enabled: Boolean = true,
     val minutesBeforeShift: Int = 90,
@@ -46,6 +78,7 @@ data class ReminderSettings(
 
 object ShiftCatalog {
     val knownCodes = setOf("A", "B", "C", "D", "N", "G", "WO", "L", "T", "OFF", "CL", "EL", "SL")
+    val editableCycle = listOf("A", "B", "C", "G", "D", "N", "WO", "L", "T", "--")
 
     fun defaultDefinitions(): Map<String, ShiftDefinition> = linkedMapOf(
         "A" to ShiftDefinition("A", "Morning Shift", LocalTime.of(6, 0), LocalTime.of(14, 0), true, 0xFFF59E0B, 0xFFD97706, 0xFFFDE68A),
@@ -61,7 +94,7 @@ object ShiftCatalog {
 
     fun resolve(code: String?, customDefs: Map<String, ShiftDefinition>): ShiftDefinition {
         val normalized = code?.trim()?.uppercase().orEmpty()
-        if (normalized.isEmpty()) {
+        if (normalized.isEmpty() || normalized == "--") {
             return ShiftDefinition("--", "Unscheduled", null, null, false, 0xFF334155, 0xFF1E293B, 0xFF94A3B8)
         }
         return customDefs[normalized]

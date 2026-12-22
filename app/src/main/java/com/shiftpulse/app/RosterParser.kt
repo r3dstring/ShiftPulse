@@ -17,6 +17,13 @@ import java.util.zip.ZipInputStream
 
 object RosterParser {
 
+    fun isImageUri(context: Context, uri: Uri): Boolean {
+        val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.ROOT)
+        if (mime.startsWith("image/")) return true
+        val name = resolveFileName(context, uri).lowercase(Locale.ROOT)
+        return name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".webp")
+    }
+
     fun parseUri(context: Context, uri: Uri, fallbackMonth: YearMonth): ParsedSchedule {
         val fileName = resolveFileName(context, uri)
         val rawGrid: List<Map<Int, String>> = context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -32,7 +39,7 @@ object RosterParser {
         return buildSchedule(fileName, rawGrid, fallbackMonth)
     }
 
-    private fun resolveFileName(context: Context, uri: Uri): String {
+    fun resolveFileName(context: Context, uri: Uri): String {
         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
             val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (idx >= 0 && cursor.moveToFirst()) return cursor.getString(idx)

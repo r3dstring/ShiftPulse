@@ -1,12 +1,10 @@
-# ShiftPulse — Zero-Install Cloud APK Build
+# ShiftPulse v1.1 — Image OCR + Excel/CSV Shift Tracker
 
-1. Create an empty private repository on GitHub (e.g., `shiftpulse`).
-2. Extract this ZIP and push all files (including `.github/workflows/build-apk.yml`):
-   ```bash
-   git init -b main
-   git add .
-   git commit -m "Initial ShiftPulse project"
-   git remote add origin https://github.com/<your-username>/shiftpulse.git
-   git push -u origin main
-   ```
-3. Open the **Actions** tab on GitHub, wait ~2–3 minutes for `Build ShiftPulse APK` to finish, and download `app-debug.apk` from the **Artifacts** section directly onto your Android phone.
+## Features
+- **Offline Roster Image OCR**: Scan screenshots or photos (PNG/JPG/WebP) of shift tables using bundled ML Kit Text Recognition (`com.google.mlkit:text-recognition:16.0.1`) with 2D spatial column-lattice reconstruction.
+- **Interactive OCR Review Sheet**: Set Column 1's start date for cropped screenshots, pick your name, and tap any cell to correct OCR misreads before saving.
+- **Excel/CSV Import**: Zero-dependency `.xlsx` and `.csv` parser.
+- **Exact Shift Reminders**: Pre-shift alerts + nightly tomorrow-shift briefings via `AlarmManager`.
+
+## Build APK via GitHub Actions
+Push all files to `main` and download `ShiftPulse-APK` from the **Actions** tab.

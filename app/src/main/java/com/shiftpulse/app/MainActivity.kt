@@ -3,6 +3,7 @@ package com.shiftpulse.app
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -11,6 +12,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -67,6 +70,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun ShiftPulseScreen() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val storage = remember { RosterStorage(context) }
 
     var schedule by remember { mutableStateOf(storage.loadSchedule()) }
@@ -76,6 +80,8 @@ fun ShiftPulseScreen() {
     var targetMonth by remember { mutableStateOf(schedule?.referenceMonth ?: YearMonth.now()) }
     var now by remember { mutableStateOf(LocalDateTime.now()) }
 
+    var isScanningImage by remember { mutableStateOf(false) }
+    var pendingOcrDraft by remember { mutableStateOf<OcrDraftRoster?>(null) }
     var showEmployeeSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
 
@@ -83,6 +89,21 @@ fun ShiftPulseScreen() {
         while (true) {
             now = LocalDateTime.now()
             delay(30_000L)
+        }
+    }
+
+    fun scanImageRoster(uri: Uri) {
+        isScanningImage = true
+        scope.launch {
+            runCatching {
+                RosterImageParser.parseImageUri(context, uri, targetMonth)
+            }.onSuccess { draft ->
+                isScanningImage = false
+                pendingOcrDraft = draft
+            }.onFailure { err ->
+                isScanningImage = false
+                Toast.makeText(context, "Image scan failed: ${err.message}", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -97,10 +118,20 @@ fun ShiftPulseScreen() {
         }
     }
 
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) scanImageRoster(uri)
+    }
+
     val filePickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        if (RosterParser.isImageUri(context, uri)) {
+            scanImageRoster(uri)
+            return@rememberLauncherForActivityResult
+        }
         runCatching {
             val parsed = RosterParser.parseUri(context, uri, targetMonth)
             storage.saveSchedule(parsed)
@@ -122,6 +153,24 @@ fun ShiftPulseScreen() {
         }
     }
 
+    fun launchDocumentUpload() {
+        filePickerLauncher.launch(
+            arrayOf(
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "text/csv",
+                "text/comma-separated-values",
+                "image/*",
+                "application/octet-stream"
+            )
+        )
+    }
+
+    fun launchImageUpload() {
+        imagePickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+
     val currentEmployee = remember(schedule, selectedName) {
         schedule?.employees?.firstOrNull { it.name == selectedName }
             ?: schedule?.employees?.firstOrNull()
@@ -138,160 +187,233 @@ fun ShiftPulseScreen() {
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     } else true
 
-    Scaffold(
-        containerColor = BgCanvas,
-        topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "SHIFTPULSE",
-                        color = TextMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 2.sp
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .clickable(enabled = schedule != null) { showEmployeeSheet = true }
-                    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = BgCanvas,
+            topBar = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = currentEmployee?.name ?: "No Roster Loaded",
-                            color = Color.White,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = "SHIFTPULSE",
+                            color = TextMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 2.sp
                         )
-                        if (schedule != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .clickable(enabled = schedule != null) { showEmployeeSheet = true }
+                        ) {
+                            Text(
+                                text = currentEmployee?.name ?: "No Roster Loaded",
+                                color = Color.White,
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (schedule != null) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Switch person",
+                                    tint = TextMuted,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IconButton(
+                            onClick = { showSettingsSheet = true },
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(CardSurface)
+                                .border(1.dp, CardBorder, CircleShape)
+                        ) {
                             Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "Switch person",
-                                tint = TextMuted,
-                                modifier = Modifier.size(22.dp)
+                                imageVector = if (settings.enabled && hasNotificationPermission) {
+                                    Icons.Rounded.NotificationsActive
+                                } else {
+                                    Icons.Rounded.NotificationsOff
+                                },
+                                contentDescription = "Reminders",
+                                tint = if (settings.enabled && hasNotificationPermission) Color(0xFF38BDF8) else TextMuted
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { launchImageUpload() },
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF0EA5E9))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Image,
+                                contentDescription = "Scan Roster Image",
+                                tint = Color.White
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { launchDocumentUpload() },
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF2563EB))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.UploadFile,
+                                contentDescription = "Upload Excel or CSV",
+                                tint = Color.White
                             )
                         }
                     }
                 }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    IconButton(
-                        onClick = { showSettingsSheet = true },
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(CardSurface)
-                            .border(1.dp, CardBorder, CircleShape)
-                    ) {
-                        Icon(
-                            imageVector = if (settings.enabled && hasNotificationPermission) {
-                                Icons.Rounded.NotificationsActive
-                            } else {
-                                Icons.Rounded.NotificationsOff
-                            },
-                            contentDescription = "Reminders",
-                            tint = if (settings.enabled && hasNotificationPermission) Color(0xFF38BDF8) else TextMuted
-                        )
+            }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    NotificationBanner {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
+                }
 
-                    IconButton(
-                        onClick = {
-                            filePickerLauncher.launch(
-                                arrayOf(
-                                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                    "text/csv",
-                                    "text/comma-separated-values",
-                                    "application/octet-stream"
-                                )
-                            )
-                        },
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF2563EB))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.UploadFile,
-                            contentDescription = "Upload Roster",
-                            tint = Color.White
-                        )
-                    }
+                if (currentEmployee == null) {
+                    EmptyRosterCard(
+                        targetMonth = targetMonth,
+                        onMonthChange = { targetMonth = it },
+                        onUploadImage = { launchImageUpload() },
+                        onUploadFile = { launchDocumentUpload() }
+                    )
+                } else {
+                    TodayHeroCard(
+                        date = today,
+                        def = todayDef,
+                        now = now,
+                        role = currentEmployee.role
+                    )
+
+                    TomorrowBoldCard(
+                        date = tomorrow,
+                        todayDef = todayDef,
+                        tomorrowDef = tomorrowDef
+                    )
+
+                    UpcomingStrip(
+                        today = today,
+                        shifts = currentEmployee.shifts,
+                        defs = shiftDefs,
+                        onCycleShift = { date ->
+                            val currentSchedule = schedule ?: return@UpcomingStrip
+                            val existingCode = currentEmployee.shifts[date] ?: "--"
+                            val idx = ShiftCatalog.editableCycle.indexOf(existingCode)
+                            val nextCode = ShiftCatalog.editableCycle[(idx + 1) % ShiftCatalog.editableCycle.size]
+                            val updatedEmployees = currentSchedule.employees.map { emp ->
+                                if (emp.name != currentEmployee.name) emp
+                                else {
+                                    val mutable = emp.shifts.toMutableMap()
+                                    if (nextCode == "--") mutable.remove(date) else mutable[date] = nextCode
+                                    emp.copy(shifts = mutable)
+                                }
+                            }
+                            val updatedSchedule = currentSchedule.copy(employees = updatedEmployees)
+                            schedule = updatedSchedule
+                            storage.saveSchedule(updatedSchedule)
+                            ShiftReminderScheduler.rescheduleAll(context)
+                        }
+                    )
+
+                    MonthControlBar(
+                        fileName = schedule?.fileName.orEmpty(),
+                        month = targetMonth,
+                        onChangeMonth = { newMonth ->
+                            targetMonth = newMonth
+                            Toast.makeText(
+                                context,
+                                "Next upload without header dates will map to $newMonth",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    )
+                }
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+
+        if (isScanningImage) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(CardSurface)
+                        .border(1.dp, CardBorder, RoundedCornerShape(24.dp))
+                        .padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    CircularProgressIndicator(color = Color(0xFF38BDF8))
+                    Text(
+                        text = "Scanning Roster Grid...",
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Running on-device OCR & column alignment",
+                        color = TextMuted,
+                        fontSize = 13.sp
+                    )
                 }
             }
         }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                NotificationBanner {
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
-            }
+    }
 
-            if (currentEmployee == null) {
-                EmptyRosterCard(
-                    targetMonth = targetMonth,
-                    onMonthChange = { targetMonth = it },
-                    onUpload = {
-                        filePickerLauncher.launch(
-                            arrayOf(
-                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                "text/csv",
-                                "text/comma-separated-values",
-                                "application/octet-stream"
-                            )
-                        )
-                    }
-                )
-            } else {
-                TodayHeroCard(
-                    date = today,
-                    def = todayDef,
-                    now = now,
-                    role = currentEmployee.role
-                )
-
-                TomorrowBoldCard(
-                    date = tomorrow,
-                    todayDef = todayDef,
-                    tomorrowDef = tomorrowDef
-                )
-
-                UpcomingStrip(
-                    today = today,
-                    shifts = currentEmployee.shifts,
-                    defs = shiftDefs
-                )
-
-                MonthControlBar(
-                    fileName = schedule?.fileName.orEmpty(),
-                    month = targetMonth,
-                    onChangeMonth = { newMonth ->
-                        targetMonth = newMonth
-                        Toast.makeText(
-                            context,
-                            "Next upload without header dates will map to $newMonth",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                )
-            }
-            Spacer(modifier = Modifier.height(24.dp))
-        }
+    pendingOcrDraft?.let { draft ->
+        OcrReviewSheet(
+            draft = draft,
+            initialSelectedName = selectedName,
+            defs = shiftDefs,
+            onConfirm = { finalDraft, startDate, chosenName ->
+                val parsed = finalDraft.toParsedSchedule(startDate)
+                storage.saveSchedule(parsed)
+                schedule = parsed
+                targetMonth = parsed.referenceMonth
+                selectedName = chosenName
+                storage.saveSelectedEmployee(chosenName)
+                ShiftReminderScheduler.rescheduleAll(context)
+                pendingOcrDraft = null
+                Toast.makeText(
+                    context,
+                    "Saved ${parsed.employees.size} staff starting $startDate",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onDismiss = { pendingOcrDraft = null }
+        )
     }
 
     if (showEmployeeSheet && schedule != null) {
@@ -343,6 +465,172 @@ fun ShiftPulseScreen() {
             },
             onDismiss = { showSettingsSheet = false }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OcrReviewSheet(
+    draft: OcrDraftRoster,
+    initialSelectedName: String?,
+    defs: Map<String, ShiftDefinition>,
+    onConfirm: (OcrDraftRoster, LocalDate, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var editedDraft by remember(draft) { mutableStateOf(draft) }
+    var startDate by remember(draft) { mutableStateOf(draft.detectedStartDate) }
+    var selectedIdx by remember(draft) {
+        val matchIdx = draft.employees.indexOfFirst { it.name.equals(initialSelectedName, ignoreCase = true) }
+        mutableStateOf(if (matchIdx >= 0) matchIdx else 0)
+    }
+
+    val activeEmp = editedDraft.employees.getOrNull(selectedIdx) ?: editedDraft.employees.first()
+    val dateFmt = remember { DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = CardSurface) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "Verify Scanned Roster",
+                color = Color.White,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+            Text(
+                text = "Found ${editedDraft.employees.size} staff × ${editedDraft.columnCount} days. Pick your name, set Column 1's date, and tap any cell to fix OCR typos.",
+                color = TextMuted,
+                fontSize = 13.sp
+            )
+
+            // Column 1 Start Date Stepper (critical for cropped screenshots without date headers)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(BgCanvas)
+                    .border(1.dp, CardBorder, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text("COLUMN 1 START DATE", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text(startDate.format(dateFmt), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { startDate = startDate.minusDays(1) }) {
+                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous day", tint = Color.White)
+                    }
+                    TextButton(onClick = { startDate = LocalDate.now() }) {
+                        Text("Today", fontSize = 12.sp)
+                    }
+                    IconButton(onClick = { startDate = startDate.plusDays(1) }) {
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Next day", tint = Color.White)
+                    }
+                }
+            }
+
+            // Employee Selector Chips
+            Text("SELECT YOUR NAME", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                editedDraft.employees.forEachIndexed { idx, emp ->
+                    FilterChip(
+                        selected = idx == selectedIdx,
+                        onClick = { selectedIdx = idx },
+                        label = { Text(emp.name, fontWeight = FontWeight.Bold) }
+                    )
+                }
+            }
+
+            // Editable Shift Strip for Active Employee
+            Text(
+                text = "EXTRACTED SHIFTS FOR ${activeEmp.name.uppercase()} (TAP TO FIX)",
+                color = TextMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for (col in 0 until editedDraft.columnCount) {
+                    val date = startDate.plusDays(col.toLong())
+                    val code = activeEmp.columnShifts[col] ?: "--"
+                    val def = ShiftCatalog.resolve(code, defs)
+
+                    Column(
+                        modifier = Modifier
+                            .width(64.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(BgCanvas)
+                            .border(1.dp, Color(def.gradientStart), RoundedCornerShape(14.dp))
+                            .clickable {
+                                val nextIdx = (ShiftCatalog.editableCycle.indexOf(code) + 1) % ShiftCatalog.editableCycle.size
+                                val nextCode = ShiftCatalog.editableCycle[nextIdx]
+                                val updatedEmps = editedDraft.employees.mapIndexed { idx, emp ->
+                                    if (idx != selectedIdx) emp
+                                    else {
+                                        val nextMap = emp.columnShifts.toMutableMap()
+                                        if (nextCode == "--") nextMap.remove(col) else nextMap[col] = nextCode
+                                        emp.copy(columnShifts = nextMap)
+                                    }
+                                }
+                                editedDraft = editedDraft.copy(employees = updatedEmps)
+                            }
+                            .padding(vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = date.format(DateTimeFormatter.ofPattern("d MMM")),
+                            color = TextMuted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(def.gradientStart))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = def.code,
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = { onConfirm(editedDraft, startDate, activeEmp.name) },
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+            ) {
+                Icon(Icons.Rounded.Check, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("SAVE ROSTER & SET REMINDERS", fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 
@@ -532,16 +820,28 @@ private fun TomorrowBoldCard(
 private fun UpcomingStrip(
     today: LocalDate,
     shifts: Map<LocalDate, String>,
-    defs: Map<String, ShiftDefinition>
+    defs: Map<String, ShiftDefinition>,
+    onCycleShift: (LocalDate) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            text = "NEXT 7 DAYS",
-            color = TextMuted,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.4.sp
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "NEXT 7 DAYS",
+                color = TextMuted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.4.sp
+            )
+            Text(
+                text = "Tap a day to quick-edit",
+                color = TextMuted.copy(alpha = 0.7f),
+                fontSize = 11.sp
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -563,6 +863,7 @@ private fun UpcomingStrip(
                             color = if (isToday) Color(def.gradientStart) else CardBorder,
                             shape = RoundedCornerShape(18.dp)
                         )
+                        .clickable { onCycleShift(day) }
                         .padding(vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -603,7 +904,8 @@ private fun UpcomingStrip(
 private fun EmptyRosterCard(
     targetMonth: YearMonth,
     onMonthChange: (YearMonth) -> Unit,
-    onUpload: () -> Unit
+    onUploadImage: () -> Unit,
+    onUploadFile: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -613,7 +915,7 @@ private fun EmptyRosterCard(
             .border(1.dp, CardBorder, RoundedCornerShape(28.dp))
             .padding(28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Icon(
             imageVector = Icons.Rounded.TableChart,
@@ -622,13 +924,13 @@ private fun EmptyRosterCard(
             modifier = Modifier.size(56.dp)
         )
         Text(
-            text = "Upload Your Shift Sheet",
+            text = "Upload Your Shift Roster",
             color = Color.White,
             fontSize = 22.sp,
             fontWeight = FontWeight.ExtraBold
         )
         Text(
-            text = "Supports .xlsx and .csv shift rosters with S.No, Role, Name, and daily shift columns (A, B, C, G, D, N, WO, L, T).",
+            text = "Scan a screenshot/photo of your shift table (offline OCR) or import an .xlsx / .csv sheet.",
             color = TextMuted,
             fontSize = 14.sp
         )
@@ -649,16 +951,27 @@ private fun EmptyRosterCard(
             }
         }
         Button(
-            onClick = onUpload,
+            onClick = onUploadImage,
             shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0EA5E9)),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp)
         ) {
+            Icon(Icons.Rounded.Image, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("SCAN ROSTER IMAGE / SCREENSHOT", fontWeight = FontWeight.Bold)
+        }
+        OutlinedButton(
+            onClick = onUploadFile,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+        ) {
             Icon(Icons.Rounded.UploadFile, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("SELECT .XLSX / .CSV FILE", fontWeight = FontWeight.Bold)
+            Text("IMPORT .XLSX / .CSV FILE", fontWeight = FontWeight.Bold)
         }
     }
 }
