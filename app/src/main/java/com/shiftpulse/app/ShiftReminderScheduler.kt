@@ -23,6 +23,7 @@ object ShiftReminderScheduler {
     const val EXTRA_TITLE = "extra_title"
     const val EXTRA_BODY = "extra_body"
     const val EXTRA_NOTIF_ID = "extra_notif_id"
+    private const val WIDGET_MIDNIGHT_REQ_CODE = 3000
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -41,6 +42,8 @@ object ShiftReminderScheduler {
 
     fun rescheduleAll(context: Context) {
         ensureChannel(context)
+        ShiftWidgetProvider.refreshAll(context)
+
         val storage = RosterStorage(context)
         val schedule = storage.loadSchedule() ?: return
         val selectedName = storage.loadSelectedEmployee() ?: return
@@ -103,6 +106,50 @@ object ShiftReminderScheduler {
                     }
                 }
             }
+        }
+    }
+
+    fun scheduleMidnightWidgetRefresh(context: Context) {
+        if (!ShiftWidgetProvider.hasActiveWidgets(context)) return
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val nextMidnight = LocalDate.now().plusDays(1).atStartOfDay().plusSeconds(5)
+        val triggerAtMillis = nextMidnight.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+        val intent = Intent(context, ShiftWidgetProvider::class.java).apply {
+            action = ShiftWidgetProvider.ACTION_REFRESH_WIDGET
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            WIDGET_MIDNIGHT_REQ_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val canScheduleExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            alarmManager.canScheduleExactAlarms()
+        } else true
+
+        if (canScheduleExact) {
+            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+        } else {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+        }
+    }
+
+    fun cancelMidnightWidgetRefresh(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(context, ShiftWidgetProvider::class.java).apply {
+            action = ShiftWidgetProvider.ACTION_REFRESH_WIDGET
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            WIDGET_MIDNIGHT_REQ_CODE,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pi != null) {
+            alarmManager.cancel(pi)
+            pi.cancel()
         }
     }
 

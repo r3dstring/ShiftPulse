@@ -115,7 +115,6 @@ object RosterImageParser {
             r
         } else decoded
 
-        // Upscale narrow screenshots so single-letter Excel cells have crisp glyph height
         return if (rotated.width < 2200) {
             val scale = (2400f / rotated.width).coerceAtMost(2.2f)
             val newW = (rotated.width * scale).roundToInt()
@@ -163,7 +162,6 @@ object RosterImageParser {
         val heights = tokens.map { it.height }.sorted()
         val medianHeight = heights[heights.size / 2].coerceAtLeast(10f)
 
-        // 1. Cluster tokens into horizontal rows using centerY
         val sortedByY = tokens.sortedBy { it.centerY }
         val rows = mutableListOf<MutableList<OcrToken>>()
         val rowCenters = mutableListOf<Float>()
@@ -189,7 +187,6 @@ object RosterImageParser {
         }
         rows.forEach { it.sortBy { tok -> tok.centerX } }
 
-        // 2. Locate trailing shift runs on each row to identify shift rows and column pitch
         val shiftRuns = mutableListOf<Pair<Int, List<OcrToken>>>()
         rows.forEachIndexed { rowIdx, row ->
             val run = extractTrailingShiftRun(row)
@@ -202,7 +199,6 @@ object RosterImageParser {
             error("Could not detect shift columns (A, B, C, G, D, N, WO, L, T) in this image.")
         }
 
-        // 3. Estimate single-column pitch (delta X) from adjacent tokens in shift runs
         val allDx = mutableListOf<Float>()
         for ((_, run) in shiftRuns) {
             for (i in 0 until run.lastIndex) {
@@ -212,12 +208,10 @@ object RosterImageParser {
         }
         val colPitch = estimatePrimaryPitch(allDx, medianHeight * 2.5f)
 
-        // 4. Find column-0 X anchor (leftmost recurring shift column across rows)
         val firstColCandidates = shiftRuns.map { it.second.first().centerX }.sorted()
         val col0AnchorX = findLeftmostRecurringAnchor(firstColCandidates, colPitch * 0.42f)
         val shiftZoneBoundaryX = col0AnchorX - colPitch * 0.52f
 
-        // 5. Inspect rows above first shift row for explicit day numbers (1..31)
         val firstShiftRowIdx = shiftRuns.first().first
         var detectedStartDate = fallbackMonth.atDay(1)
         var hasExplicitDateHeader = false
@@ -244,7 +238,6 @@ object RosterImageParser {
             }
         }
 
-        // 6. Build employee rows mapped onto the regular column lattice
         var maxColIndex = 0
         val draftEmployees = mutableListOf<OcrDraftEmployee>()
 
@@ -256,7 +249,6 @@ object RosterImageParser {
             val (role, name) = parseRoleAndName(leftTokens, medianHeight)
             if (name.isBlank()) continue
 
-            // Group tokens falling in the same lattice column (handles split "W" + "O")
             val byCol = linkedMapOf<Int, MutableList<OcrToken>>()
             for (tok in rightTokens) {
                 val col = ((tok.centerX - col0AnchorX) / colPitch).roundToInt().coerceAtLeast(0)
@@ -302,7 +294,6 @@ object RosterImageParser {
             } else if (collected.size >= 3) {
                 break
             } else {
-                // Allow skipping 1 stray punctuation artifact at far right edge
                 if (clean.isNotEmpty()) collected.clear()
             }
         }
@@ -345,7 +336,6 @@ object RosterImageParser {
     private fun parseRoleAndName(leftTokens: List<OcrToken>, medianHeight: Float): Pair<String, String> {
         if (leftTokens.isEmpty()) return "" to ""
 
-        // Strip leading serial number column (e.g., "1".."99")
         val withoutSerial = if (
             leftTokens.size >= 2 &&
             leftTokens.first().text.all { it.isDigit() } &&
@@ -358,7 +348,6 @@ object RosterImageParser {
 
         if (withoutSerial.isEmpty()) return "" to ""
 
-        // Group adjacent words into column clusters separated by large horizontal gaps
         val clusters = mutableListOf<MutableList<OcrToken>>()
         val gapThreshold = medianHeight * 1.15f
         for (tok in withoutSerial) {

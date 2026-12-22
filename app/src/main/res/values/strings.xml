@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ShiftPulse</string>
+    <string name="widget_label">ShiftPulse Today &amp; Tomorrow</string>
+    <string name="widget_description">Shows your current and next-day shifts at a glance with automatic midnight rollover.</string>
+</resources>

@@ -1,6 +1,10 @@
 package com.shiftpulse.app
 
 import android.Manifest
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -58,6 +62,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         ShiftReminderScheduler.ensureChannel(this)
+        ShiftWidgetProvider.refreshAll(this)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = BgCanvas, surface = CardSurface)) {
                 ShiftPulseScreen()
@@ -342,6 +347,8 @@ fun ShiftPulseScreen() {
                         }
                     )
 
+                    WidgetPinCard(onPinWidget = { requestPinShiftWidget(context) })
+
                     MonthControlBar(
                         fileName = schedule?.fileName.orEmpty(),
                         month = targetMonth,
@@ -463,7 +470,83 @@ fun ShiftPulseScreen() {
                     context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
                 }
             },
+            onPinWidget = { requestPinShiftWidget(context) },
             onDismiss = { showSettingsSheet = false }
+        )
+    }
+}
+
+private fun requestPinShiftWidget(context: Context) {
+    val manager = AppWidgetManager.getInstance(context)
+    val provider = ComponentName(context, ShiftWidgetProvider::class.java)
+    if (manager.isRequestPinAppWidgetSupported) {
+        val callback = PendingIntent.getBroadcast(
+            context,
+            4001,
+            Intent(context, ShiftWidgetProvider::class.java).apply {
+                action = ShiftWidgetProvider.ACTION_REFRESH_WIDGET
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        manager.requestPinAppWidget(provider, null, callback)
+    } else {
+        Toast.makeText(
+            context,
+            "Long-press your home screen → Widgets → ShiftPulse",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+}
+
+@Composable
+private fun WidgetPinCard(onPinWidget: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(CardSurface)
+            .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+            .clickable { onPinWidget() }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF1E3A8A)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Widgets,
+                    contentDescription = null,
+                    tint = Color(0xFF38BDF8)
+                )
+            }
+            Column {
+                Text(
+                    text = "Home Screen Widget",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Pin Today & Tomorrow shifts with auto midnight rollover",
+                    color = TextMuted,
+                    fontSize = 12.sp
+                )
+            }
+        }
+        Icon(
+            imageVector = Icons.Rounded.AddCircleOutline,
+            contentDescription = "Add Widget",
+            tint = Color(0xFF38BDF8)
         )
     }
 }
@@ -508,7 +591,6 @@ private fun OcrReviewSheet(
                 fontSize = 13.sp
             )
 
-            // Column 1 Start Date Stepper (critical for cropped screenshots without date headers)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -536,7 +618,6 @@ private fun OcrReviewSheet(
                 }
             }
 
-            // Employee Selector Chips
             Text("SELECT YOUR NAME", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             Row(
                 modifier = Modifier
@@ -553,7 +634,6 @@ private fun OcrReviewSheet(
                 }
             }
 
-            // Editable Shift Strip for Active Employee
             Text(
                 text = "EXTRACTED SHIFTS FOR ${activeEmp.name.uppercase()} (TAP TO FIX)",
                 color = TextMuted,
@@ -1119,6 +1199,7 @@ private fun ReminderAndTimingSheet(
     onUpdateShiftStart: (String, LocalTime, LocalTime) -> Unit,
     onTestNotification: () -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
+    onPinWidget: () -> Unit,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = CardSurface) {
@@ -1217,6 +1298,17 @@ private fun ReminderAndTimingSheet(
                         Text("Exact Alarms")
                     }
                 }
+            }
+
+            Button(
+                onClick = onPinWidget,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1D4ED8)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.Widgets, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Add Today & Tomorrow Widget to Home Screen", fontWeight = FontWeight.Bold)
             }
         }
     }
