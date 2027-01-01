@@ -12,6 +12,7 @@ class RosterStorage(context: Context) {
 
     fun saveSchedule(schedule: ParsedSchedule) {
         val root = JSONObject().apply {
+            put("version", 2)
             put("fileName", schedule.fileName)
             put("month", schedule.referenceMonth.toString())
             val empArr = JSONArray()
@@ -20,7 +21,15 @@ class RosterStorage(context: Context) {
                     put("name", emp.name)
                     put("role", emp.role)
                     val shiftsObj = JSONObject()
-                    emp.shifts.forEach { (date, code) -> shiftsObj.put(date.toString(), code) }
+                    emp.shifts.forEach { (date, entry) ->
+                        shiftsObj.put(
+                            date.toString(),
+                            JSONObject().apply {
+                                put("code", entry.code)
+                                put("area", entry.area.name)
+                            }
+                        )
+                    }
                     put("shifts", shiftsObj)
                 }
                 empArr.put(obj)
@@ -41,15 +50,33 @@ class RosterStorage(context: Context) {
                 for (i in 0 until empArr.length()) {
                     val obj = empArr.getJSONObject(i)
                     val shiftsObj = obj.getJSONObject("shifts")
-                    val shifts = linkedMapOf<LocalDate, String>()
+                    val shifts = linkedMapOf<LocalDate, ShiftEntry>()
                     shiftsObj.keys().forEach { dateKey ->
-                        shifts[LocalDate.parse(dateKey)] = shiftsObj.getString(dateKey)
+                        val date = LocalDate.parse(dateKey)
+                        val value = shiftsObj.get(dateKey)
+                        val entry = if (value is JSONObject) {
+                            ShiftEntry(
+                                code = value.optString("code", ""),
+                                area = DutyArea.fromStored(value.optString("area", "NONE"))
+                            ).normalized()
+                        } else {
+                            // Seamless migration from v1.x plain-string shift format
+                            ShiftEntry(value.toString(), DutyArea.NONE).normalized()
+                        }
+                        if (entry.code.isNotEmpty()) shifts[date] = entry
                     }
                     add(EmployeeRoster(obj.getString("name"), obj.optString("role", ""), shifts))
                 }
             }
             ParsedSchedule(fileName, month, employees)
         }.getOrNull()
+    }
+
+    fun clearSchedule() {
+        prefs.edit()
+            .remove("schedule_json")
+            .remove("selected_employee")
+            .apply()
     }
 
     fun saveSelectedEmployee(name: String) {

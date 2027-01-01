@@ -33,19 +33,24 @@ object ShiftReminderScheduler {
                 "Shift Reminders",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Pre-shift alerts and nightly tomorrow-shift briefings"
+                description = "Pre-shift duty alerts (with area) and nightly tomorrow briefings"
                 enableVibration(true)
             }
             manager.createNotificationChannel(channel)
         }
     }
 
-    fun rescheduleAll(context: Context) {
+    fun rescheduleAll(context: Context, refreshWidgets: Boolean = true) {
         ensureChannel(context)
-        ShiftWidgetProvider.refreshAll(context)
+        if (refreshWidgets) {
+            ShiftWidgetProvider.refreshAll(context)
+        }
 
         val storage = RosterStorage(context)
-        val schedule = storage.loadSchedule() ?: return
+        val schedule = storage.loadSchedule() ?: run {
+            cancelAll(context)
+            return
+        }
         val selectedName = storage.loadSelectedEmployee() ?: return
         val employee = schedule.employees.firstOrNull { it.name == selectedName } ?: return
         val settings = storage.loadSettings()
@@ -61,30 +66,34 @@ object ShiftReminderScheduler {
 
         for (offset in 0L..31L) {
             val date = today.plusDays(offset)
-            val shiftCode = employee.shifts[date] ?: continue
-            val def = ShiftCatalog.resolve(shiftCode, defs)
+            val entry = employee.shifts[date]
+            if (entry != null) {
+                val def = ShiftCatalog.resolve(entry.code, defs)
+                val areaSuffix = if (entry.area != DutyArea.NONE) " • ${entry.area.displayName}" else ""
 
-            if (settings.enabled && def.isWorkingShift && def.startTime != null) {
-                val shiftStart = LocalDateTime.of(date, def.startTime)
-                val triggerTime = shiftStart.minusMinutes(settings.minutesBeforeShift.toLong())
-                if (triggerTime.isAfter(now)) {
-                    val reqCode = 1000 + offset.toInt()
-                    scheduleSingleAlarm(
-                        context = context,
-                        alarmManager = alarmManager,
-                        requestCode = reqCode,
-                        triggerAtMillis = triggerTime.atZone(zone).toInstant().toEpochMilli(),
-                        title = "Shift ${def.code} (${def.label}) in ${settings.minutesBeforeShift} min",
-                        body = "Starts at ${def.startTime} (${def.timeRangeFormatted()}) • ${employee.name}"
-                    )
+                if (settings.enabled && def.isWorkingShift && def.startTime != null) {
+                    val shiftStart = LocalDateTime.of(date, def.startTime)
+                    val triggerTime = shiftStart.minusMinutes(settings.minutesBeforeShift.toLong())
+                    if (triggerTime.isAfter(now)) {
+                        val reqCode = 1000 + offset.toInt()
+                        scheduleSingleAlarm(
+                            context = context,
+                            alarmManager = alarmManager,
+                            requestCode = reqCode,
+                            triggerAtMillis = triggerTime.atZone(zone).toInstant().toEpochMilli(),
+                            title = "Shift ${def.code}$areaSuffix in ${settings.minutesBeforeShift}m",
+                            body = "${def.label} (${def.timeRangeFormatted()})$areaSuffix • ${employee.name}"
+                        )
+                    }
                 }
             }
 
             if (settings.eveningPreviewEnabled) {
                 val tomorrow = date.plusDays(1)
-                val tomorrowCode = employee.shifts[tomorrow]
-                if (tomorrowCode != null) {
-                    val tomorrowDef = ShiftCatalog.resolve(tomorrowCode, defs)
+                val tomorrowEntry = employee.shifts[tomorrow]
+                if (tomorrowEntry != null) {
+                    val tomorrowDef = ShiftCatalog.resolve(tomorrowEntry.code, defs)
+                    val tomorrowArea = if (tomorrowEntry.area != DutyArea.NONE) " • ${tomorrowEntry.area.displayName}" else ""
                     val previewTime = LocalDateTime.of(
                         date,
                         LocalTime.of(settings.eveningPreviewHour, settings.eveningPreviewMinute)
@@ -96,9 +105,9 @@ object ShiftReminderScheduler {
                             alarmManager = alarmManager,
                             requestCode = reqCode,
                             triggerAtMillis = previewTime.atZone(zone).toInstant().toEpochMilli(),
-                            title = "Tomorrow: Shift ${tomorrowDef.code} — ${tomorrowDef.label}",
+                            title = "Tomorrow: Shift ${tomorrowDef.code}$tomorrowArea",
                             body = if (tomorrowDef.isWorkingShift) {
-                                "Duty window: ${tomorrowDef.timeRangeFormatted()}. Get rest accordingly."
+                                "${tomorrowDef.label} (${tomorrowDef.timeRangeFormatted()})$tomorrowArea"
                             } else {
                                 "No duty scheduled tomorrow (${tomorrowDef.label})."
                             }
@@ -125,15 +134,7 @@ object ShiftReminderScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val canScheduleExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            alarmManager.canScheduleExactAlarms()
-        } else true
-
-        if (canScheduleExact) {
-            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
-        } else {
-            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
-        }
+        scheduleExactOrFallback(alarmManager, triggerAtMillis, pendingIntent)
     }
 
     fun cancelMidnightWidgetRefresh(context: Context) {
@@ -194,16 +195,27 @@ object ShiftReminderScheduler {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        scheduleExactOrFallback(alarmManager, triggerAtMillis, pendingIntent)
+    }
 
+    private fun scheduleExactOrFallback(
+        alarmManager: AlarmManager,
+        triggerAtMillis: Long,
+        pendingIntent: PendingIntent
+    ) {
         val canScheduleExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             alarmManager.canScheduleExactAlarms()
         } else true
 
         if (canScheduleExact) {
-            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
-        } else {
-            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+            try {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+                return
+            } catch (_: SecurityException) {
+                // Fall back gracefully if exact alarm permission was revoked mid-flight
+            }
         }
+        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
     }
 
     internal fun postNotification(context: Context, id: Int, title: String, body: String) {

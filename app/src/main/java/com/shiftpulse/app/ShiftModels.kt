@@ -1,9 +1,63 @@
 package com.shiftpulse.app
 
-import androidx.compose.ui.graphics.Color
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.YearMonth
+import java.util.Locale
+
+enum class DutyArea(
+    val displayName: String,
+    val shortLabel: String,
+    val badgeBgHex: Long,
+    val badgeTextHex: Long,
+    val barColorHex: Long
+) {
+    FIELD(
+        displayName = "Field Duty",
+        shortLabel = "FIELD",
+        badgeBgHex = 0xFFFACC15,
+        badgeTextHex = 0xFF111827,
+        barColorHex = 0xFFFACC15
+    ),
+    INTERMEDIATE(
+        displayName = "Intermediate Area",
+        shortLabel = "INTERMEDIATE",
+        badgeBgHex = 0xFF0284C7,
+        badgeTextHex = 0xFFFFFFFF,
+        barColorHex = 0xFF38BDF8
+    ),
+    PRODUCT(
+        displayName = "Product Area",
+        shortLabel = "PRODUCT",
+        badgeBgHex = 0xFFDB2777,
+        badgeTextHex = 0xFFFFFFFF,
+        barColorHex = 0xFFF472B6
+    ),
+    NONE(
+        displayName = "Unassigned",
+        shortLabel = "",
+        badgeBgHex = 0xFF334155,
+        badgeTextHex = 0xFFE2E8F0,
+        barColorHex = 0xFF334155
+    );
+
+    companion object {
+        fun fromStored(raw: String?): DutyArea = entries.firstOrNull {
+            it.name.equals(raw?.trim(), ignoreCase = true)
+        } ?: NONE
+    }
+}
+
+data class ShiftEntry(
+    val code: String,
+    val area: DutyArea = DutyArea.NONE
+) {
+    fun normalized(): ShiftEntry {
+        val cleanCode = code.trim().uppercase(Locale.ROOT)
+        val cleanArea = if (ShiftCatalog.isNonWorkingCode(cleanCode)) DutyArea.NONE else area
+        return ShiftEntry(cleanCode, cleanArea)
+    }
+}
 
 data class ShiftDefinition(
     val code: String,
@@ -27,7 +81,7 @@ data class ShiftDefinition(
 data class EmployeeRoster(
     val name: String,
     val role: String,
-    val shifts: Map<LocalDate, String>
+    val shifts: Map<LocalDate, ShiftEntry>
 )
 
 data class ParsedSchedule(
@@ -39,7 +93,7 @@ data class ParsedSchedule(
 data class OcrDraftEmployee(
     val name: String,
     val role: String,
-    val columnShifts: Map<Int, String>
+    val columnShifts: Map<Int, ShiftEntry>
 )
 
 data class OcrDraftRoster(
@@ -51,11 +105,11 @@ data class OcrDraftRoster(
 ) {
     fun toParsedSchedule(startDate: LocalDate): ParsedSchedule {
         val mapped = employees.map { emp ->
-            val shiftMap = linkedMapOf<LocalDate, String>()
+            val shiftMap = linkedMapOf<LocalDate, ShiftEntry>()
             for (col in 0 until columnCount) {
-                val code = emp.columnShifts[col]
-                if (!code.isNullOrBlank() && code != "--") {
-                    shiftMap[startDate.plusDays(col.toLong())] = code
+                val entry = emp.columnShifts[col]
+                if (entry != null && entry.code.isNotBlank() && entry.code != "--") {
+                    shiftMap[startDate.plusDays(col.toLong())] = entry.normalized()
                 }
             }
             EmployeeRoster(name = emp.name, role = emp.role, shifts = shiftMap)
@@ -78,10 +132,14 @@ data class ReminderSettings(
 
 object ShiftCatalog {
     val knownCodes = setOf("A", "B", "C", "D", "N", "G", "WO", "L", "T", "OFF", "CL", "EL", "SL")
-    val editableCycle = listOf("A", "B", "C", "G", "D", "N", "WO", "L", "T", "--")
+    val nonWorkingCodes = setOf("WO", "L", "OFF", "CL", "EL", "SL", "--", "")
+    val editableCodes = listOf("A", "B", "C", "G", "D", "N", "WO", "L", "T", "--")
+
+    fun isNonWorkingCode(code: String?): Boolean =
+        code?.trim()?.uppercase(Locale.ROOT).orEmpty() in nonWorkingCodes
 
     fun defaultDefinitions(): Map<String, ShiftDefinition> = linkedMapOf(
-        "A" to ShiftDefinition("A", "Morning Shift", LocalTime.of(6, 0), LocalTime.of(14, 0), true, 0xFFF59E0B, 0xFFD97706, 0xFFFDE68A),
+        "A" to ShiftDefinition("A", "Morning Shift", LocalTime.of(6, 0), LocalTime.of(14, 0), true, 0xFFF59E0B, 0xFFB45309, 0xFFFDE68A),
         "B" to ShiftDefinition("B", "Afternoon Shift", LocalTime.of(14, 0), LocalTime.of(22, 0), true, 0xFF0EA5E9, 0xFF0369A1, 0xFFBAE6FD),
         "C" to ShiftDefinition("C", "Night Shift", LocalTime.of(22, 0), LocalTime.of(6, 0), true, 0xFF7C3AED, 0xFF4C1D95, 0xFFDDD6FE),
         "G" to ShiftDefinition("G", "General Shift", LocalTime.of(8, 0), LocalTime.of(16, 30), true, 0xFF10B981, 0xFF047857, 0xFFA7F3D0),
@@ -93,7 +151,7 @@ object ShiftCatalog {
     )
 
     fun resolve(code: String?, customDefs: Map<String, ShiftDefinition>): ShiftDefinition {
-        val normalized = code?.trim()?.uppercase().orEmpty()
+        val normalized = code?.trim()?.uppercase(Locale.ROOT).orEmpty()
         if (normalized.isEmpty() || normalized == "--") {
             return ShiftDefinition("--", "Unscheduled", null, null, false, 0xFF334155, 0xFF1E293B, 0xFF94A3B8)
         }
@@ -102,5 +160,32 @@ object ShiftCatalog {
             ?: ShiftDefinition(normalized, "Shift $normalized", LocalTime.of(8, 0), LocalTime.of(16, 0), true, 0xFFEC4899, 0xFF9D174D, 0xFFFBCFE8)
     }
 
-    fun ColorFrom(hex: Long): Color = Color(hex)
+    /**
+     * Merges an incoming roster with an existing one so month-end transitions
+     * (e.g., Jan 31 -> Feb 1) remain continuous. Incoming dates overwrite overlapping dates.
+     */
+    fun mergeSchedules(existing: ParsedSchedule?, incoming: ParsedSchedule): ParsedSchedule {
+        if (existing == null || existing.referenceMonth == incoming.referenceMonth) {
+            return incoming
+        }
+        val existingByName = existing.employees.associateBy { it.name.trim().lowercase(Locale.ROOT) }
+        val cutoff = LocalDate.now().minusDays(45)
+
+        val mergedEmployees = incoming.employees.map { incEmp ->
+            val prev = existingByName[incEmp.name.trim().lowercase(Locale.ROOT)]
+            if (prev == null) {
+                incEmp
+            } else {
+                val combined = linkedMapOf<LocalDate, ShiftEntry>()
+                prev.shifts.forEach { (d, entry) ->
+                    if (!d.isBefore(cutoff)) combined[d] = entry
+                }
+                combined.putAll(incEmp.shifts)
+                val sorted = linkedMapOf<LocalDate, ShiftEntry>()
+                combined.entries.sortedBy { it.key }.forEach { (k, v) -> sorted[k] = v }
+                incEmp.copy(shifts = sorted)
+            }
+        }
+        return incoming.copy(employees = mergedEmployees)
+    }
 }

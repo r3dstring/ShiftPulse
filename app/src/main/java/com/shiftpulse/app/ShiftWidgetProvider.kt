@@ -43,6 +43,8 @@ class ShiftWidgetProvider : AppWidgetProvider() {
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED -> {
                 refreshAll(context)
+                // Keep rolling 31-day reminders fresh across midnight transitions
+                ShiftReminderScheduler.rescheduleAll(context, refreshWidgets = false)
             }
         }
     }
@@ -82,30 +84,38 @@ class ShiftWidgetProvider : AppWidgetProvider() {
 
             val today = LocalDate.now()
             val tomorrow = today.plusDays(1)
-            val todayDef = ShiftCatalog.resolve(employee?.shifts?.get(today), defs)
-            val tomorrowDef = ShiftCatalog.resolve(employee?.shifts?.get(tomorrow), defs)
+            val todayEntry = employee?.shifts?.get(today)
+            val tomorrowEntry = employee?.shifts?.get(tomorrow)
+            val todayDef = ShiftCatalog.resolve(todayEntry?.code, defs)
+            val tomorrowDef = ShiftCatalog.resolve(tomorrowEntry?.code, defs)
+            val todayArea = todayEntry?.area ?: DutyArea.NONE
+            val tomorrowArea = tomorrowEntry?.area ?: DutyArea.NONE
 
             val views = RemoteViews(context.packageName, R.layout.widget_shift_pulse)
 
-            // Header & Shift-Change Indicator
             val headerTitle = if (employee != null) {
                 "SHIFTPULSE • ${employee.name.uppercase(Locale.ENGLISH)}"
             } else {
-                "SHIFTPULSE • TAP TO UPLOAD ROSTER"
+                "SHIFTPULSE • TAP TO UPLOAD"
             }
             views.setTextViewText(R.id.widget_header_title, headerTitle)
 
-            val showChangeBadge = employee != null &&
-                todayDef.code != tomorrowDef.code &&
-                tomorrowDef.isWorkingShift
-            if (showChangeBadge) {
-                views.setViewVisibility(R.id.widget_change_badge, View.VISIBLE)
-                views.setTextViewText(
-                    R.id.widget_change_badge,
-                    "CHANGE ${todayDef.code} → ${tomorrowDef.code}"
-                )
-            } else {
-                views.setViewVisibility(R.id.widget_change_badge, View.GONE)
+            val shiftChanged = employee != null && todayDef.code != tomorrowDef.code && tomorrowDef.isWorkingShift
+            val areaChanged = employee != null &&
+                todayArea != tomorrowArea &&
+                tomorrowArea != DutyArea.NONE &&
+                todayArea != DutyArea.NONE
+
+            when {
+                shiftChanged -> {
+                    views.setViewVisibility(R.id.widget_change_badge, View.VISIBLE)
+                    views.setTextViewText(R.id.widget_change_badge, "SHIFT ${todayDef.code} → ${tomorrowDef.code}")
+                }
+                areaChanged -> {
+                    views.setViewVisibility(R.id.widget_change_badge, View.VISIBLE)
+                    views.setTextViewText(R.id.widget_change_badge, "AREA → ${tomorrowArea.shortLabel}")
+                }
+                else -> views.setViewVisibility(R.id.widget_change_badge, View.GONE)
             }
 
             // TODAY Hero Card
@@ -128,6 +138,7 @@ class ShiftWidgetProvider : AppWidgetProvider() {
                 "setBackgroundResource",
                 gradientDrawableFor(todayDef.code)
             )
+            bindAreaBadge(views, R.id.widget_today_area, todayArea)
 
             // TOMORROW Bold Card
             views.setTextViewText(
@@ -149,8 +160,8 @@ class ShiftWidgetProvider : AppWidgetProvider() {
                 "setBackgroundResource",
                 gradientDrawableFor(tomorrowDef.code)
             )
+            bindAreaBadge(views, R.id.widget_tomorrow_area, tomorrowArea)
 
-            // Tap anywhere on the widget to open ShiftPulse
             val launchIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
@@ -163,6 +174,23 @@ class ShiftWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
 
             appWidgetManager.updateAppWidget(appWidgetId, views)
+        }
+
+        private fun bindAreaBadge(views: RemoteViews, viewId: Int, area: DutyArea) {
+            if (area == DutyArea.NONE) {
+                views.setViewVisibility(viewId, View.GONE)
+                return
+            }
+            views.setViewVisibility(viewId, View.VISIBLE)
+            views.setTextViewText(viewId, area.shortLabel)
+            views.setTextColor(viewId, area.badgeTextHex.toInt())
+            val bgRes = when (area) {
+                DutyArea.FIELD -> R.drawable.widget_area_field
+                DutyArea.INTERMEDIATE -> R.drawable.widget_area_intermediate
+                DutyArea.PRODUCT -> R.drawable.widget_area_product
+                DutyArea.NONE -> R.drawable.widget_change_pill_bg
+            }
+            views.setInt(viewId, "setBackgroundResource", bgRes)
         }
 
         private fun gradientDrawableFor(code: String): Int = when (code.uppercase(Locale.ROOT)) {

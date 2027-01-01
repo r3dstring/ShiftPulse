@@ -1,7 +1,13 @@
-# ShiftPulse v1.2 — Home Screen Widget + Offline OCR + Excel/CSV Shift Tracker
+# ShiftPulse v2.0 — Duty Area Color Engine, Smart Roster & Widget
 
-## Features
-- **Home Screen App Widget (`4×2`, resizable)**: Displays **TODAY** (vibrant shift-colored gradient card) and **TOMORROW** (dark card with color-coded shift badge + shift-change indicator) with automatic `00:00:05` midnight rollover and instant sync on roster edits.
-- **One-Tap Widget Pinning**: Pin the widget directly from inside the app (`Home Screen Widget` card or Reminders sheet), or long-press your home screen → **Widgets** → **ShiftPulse**.
-- **Offline Roster Image OCR**: Scan screenshots or photos (PNG/JPG/WebP) via bundled ML Kit Text Recognition (`16.0.1`).
-- **Excel/CSV Import & Exact Reminders**: Zero-dependency `.xlsx`/`.csv` parser + `AlarmManager` pre-shift alerts and nightly briefings.
+## What's New in v2.0
+- **Automatic Cell-Color Duty Area Detection (Excel + Screenshots)**:
+  - **Yellow** → `Field Duty`
+  - **Blue** → `Intermediate Area`
+  - **Pink** → `Product Area`
+  - Parses OOXML `styles.xml` + `theme1.xml` (RGB, theme+tint, indexed colors) for `.xlsx` files AND samples interior cell background pixels during offline ML Kit image OCR.
+- **Overnight Shift Awareness**: Correctly tracks active Night shifts (`C`/`N`) past midnight until handover.
+- **Full Month Calendar & Stats**: Visual monthly grid with area indicator bars and monthly counts (Field / Intermediate / Product / Off).
+- **Shift Mates View**: Instantly see which colleagues share your shift today or tomorrow along with their assigned duty areas.
+- **Upgraded Home Screen Widget & Alerts**: Displays color-coded Duty Area badges right on the `4×2` widget and inside pre-shift & nightly notifications.
+- **Month-Boundary Merging**: Uploading next month's roster merges seamlessly with previous dates so month-end Today/Tomorrow transitions never break.

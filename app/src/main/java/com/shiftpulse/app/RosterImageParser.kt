@@ -3,6 +3,7 @@ package com.shiftpulse.app
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.media.ExifInterface
@@ -72,13 +73,12 @@ object RosterImageParser {
         val bitmap = decodeAndNormalizeBitmap(context, uri)
             ?: error("Could not decode the selected image.")
 
-        val visionText = try {
-            runMlKitOcr(bitmap)
+        try {
+            val visionText = runMlKitOcr(bitmap)
+            reconstructGrid(fileName, visionText, bitmap, fallbackMonth)
         } finally {
             bitmap.recycle()
         }
-
-        reconstructGrid(fileName, visionText, fallbackMonth)
     }
 
     private fun decodeAndNormalizeBitmap(context: Context, uri: Uri): Bitmap? {
@@ -144,6 +144,7 @@ object RosterImageParser {
     private fun reconstructGrid(
         fileName: String,
         visionText: Text,
+        bitmap: Bitmap,
         fallbackMonth: YearMonth
     ): OcrDraftRoster {
         val tokens = visionText.textBlocks
@@ -208,6 +209,14 @@ object RosterImageParser {
         }
         val colPitch = estimatePrimaryPitch(allDx, medianHeight * 2.5f)
 
+        // Estimate vertical row pitch for accurate cell background color sampling
+        val allDy = mutableListOf<Float>()
+        for (i in 0 until shiftRuns.lastIndex) {
+            val dy = rowCenters[shiftRuns[i + 1].first] - rowCenters[shiftRuns[i].first]
+            if (dy > medianHeight * 0.9f) allDy.add(dy)
+        }
+        val rowPitch = estimatePrimaryPitch(allDy, medianHeight * 1.85f)
+
         val firstColCandidates = shiftRuns.map { it.second.first().centerX }.sorted()
         val col0AnchorX = findLeftmostRecurringAnchor(firstColCandidates, colPitch * 0.42f)
         val shiftZoneBoundaryX = col0AnchorX - colPitch * 0.52f
@@ -238,11 +247,22 @@ object RosterImageParser {
             }
         }
 
+        // Determine total visible column count from both tokens and image right boundary
         var maxColIndex = 0
-        val draftEmployees = mutableListOf<OcrDraftEmployee>()
+        for ((rowIdx, _) in shiftRuns) {
+            for (tok in rows[rowIdx]) {
+                if (tok.centerX >= shiftZoneBoundaryX) {
+                    val col = ((tok.centerX - col0AnchorX) / colPitch).roundToInt().coerceAtLeast(0)
+                    if (col > maxColIndex) maxColIndex = col
+                }
+            }
+        }
+        val colCount = (maxColIndex + 1).coerceIn(1, 31)
 
+        val draftEmployees = mutableListOf<OcrDraftEmployee>()
         for ((rowIdx, _) in shiftRuns) {
             val row = rows[rowIdx]
+            val rowY = rowCenters[rowIdx]
             val leftTokens = row.filter { it.centerX < shiftZoneBoundaryX }
             val rightTokens = row.filter { it.centerX >= shiftZoneBoundaryX }
 
@@ -252,16 +272,32 @@ object RosterImageParser {
             val byCol = linkedMapOf<Int, MutableList<OcrToken>>()
             for (tok in rightTokens) {
                 val col = ((tok.centerX - col0AnchorX) / colPitch).roundToInt().coerceAtLeast(0)
-                byCol.getOrPut(col) { mutableListOf() }.add(tok)
-                if (col > maxColIndex) maxColIndex = col
+                if (col < colCount) {
+                    byCol.getOrPut(col) { mutableListOf() }.add(tok)
+                }
             }
 
-            val colShifts = linkedMapOf<Int, String>()
-            for ((col, cellTokens) in byCol) {
-                val joined = cellTokens.sortedBy { it.centerX }.joinToString("") { it.text }
-                val normalized = normalizeShiftCode(joined)
-                if (normalized != null) {
-                    colShifts[col] = normalized
+            val colShifts = linkedMapOf<Int, ShiftEntry>()
+            for (col in 0 until colCount) {
+                val cellCenterX = col0AnchorX + col * colPitch
+                val cellBgRgb = sampleCellBackgroundRgb(
+                    bitmap = bitmap,
+                    centerX = cellCenterX,
+                    centerY = rowY,
+                    cellWidth = colPitch,
+                    cellHeight = rowPitch
+                )
+
+                val cellTokens = byCol[col]
+                val ocrCode = cellTokens?.let { list ->
+                    val joined = list.sortedBy { it.centerX }.joinToString("") { it.text }
+                    normalizeShiftCode(joined)
+                }
+
+                val resolvedCode = ocrCode ?: AreaColorClassifier.inferMissedShiftFromColor(cellBgRgb)
+                if (resolvedCode != null) {
+                    val area = AreaColorClassifier.classifyWorkingArea(cellBgRgb, resolvedCode)
+                    colShifts[col] = ShiftEntry(resolvedCode, area).normalized()
                 }
             }
 
@@ -274,7 +310,6 @@ object RosterImageParser {
             error("Detected shift grid, but could not match employee names on the left side.")
         }
 
-        val colCount = (maxColIndex + 1).coerceIn(1, 31)
         return OcrDraftRoster(
             fileName = fileName,
             detectedStartDate = detectedStartDate,
@@ -282,6 +317,56 @@ object RosterImageParser {
             hasExplicitDateHeader = hasExplicitDateHeader,
             employees = draftEmployees
         )
+    }
+
+    /**
+     * Samples pixels in the left/right margins inside a spreadsheet cell (avoiding black
+     * borders at the outer edges and black letter glyphs in the dead center), then computes
+     * the median background RGB color.
+     */
+    private fun sampleCellBackgroundRgb(
+        bitmap: Bitmap,
+        centerX: Float,
+        centerY: Float,
+        cellWidth: Float,
+        cellHeight: Float
+    ): Int? {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (centerX < 0f || centerX >= w || centerY < 0f || centerY >= h) return null
+
+        val xOffsets = floatArrayOf(-0.34f, -0.24f, 0.24f, 0.34f)
+        val yOffsets = floatArrayOf(-0.24f, 0.0f, 0.24f)
+
+        val rs = ArrayList<Int>(12)
+        val gs = ArrayList<Int>(12)
+        val bs = ArrayList<Int>(12)
+        val hsv = FloatArray(3)
+
+        for (xf in xOffsets) {
+            for (yf in yOffsets) {
+                val px = (centerX + xf * cellWidth).roundToInt().coerceIn(0, w - 1)
+                val py = (centerY + yf * cellHeight).roundToInt().coerceIn(0, h - 1)
+                val pixel = bitmap.getPixel(px, py)
+                val r = Color.red(pixel)
+                val g = Color.green(pixel)
+                val b = Color.blue(pixel)
+                Color.RGBToHSV(r, g, b, hsv)
+                // Ignore dark black text ink & gridline borders
+                if (hsv[2] >= 0.30f) {
+                    rs.add(r)
+                    gs.add(g)
+                    bs.add(b)
+                }
+            }
+        }
+
+        if (rs.isEmpty()) return null
+        rs.sort()
+        gs.sort()
+        bs.sort()
+        val mid = rs.size / 2
+        return (rs[mid] shl 16) or (gs[mid] shl 8) or bs[mid]
     }
 
     private fun extractTrailingShiftRun(row: List<OcrToken>): List<OcrToken> {
