@@ -384,14 +384,14 @@ object RosterParser {
                         } else {
                             raw
                         }
-                        val cleaned = resolved.replace(Regex("\s+"), " ").trim()
+                        val cleaned = resolved.replace(Regex("\\s+"), " ").trim()
                         if (cleaned.isNotEmpty() && currentCol >= 0) {
                             currentRow?.set(currentCol, SheetCell(cleaned, currentFillRgb))
                         }
                     }
                     "t" -> {
                         if (currentType == "inlineStr" && currentCol >= 0) {
-                            val text = parser.nextText().replace(Regex("\s+"), " ").trim()
+                            val text = parser.nextText().replace(Regex("\\s+"), " ").trim()
                             if (text.isNotEmpty()) {
                                 currentRow?.set(currentCol, SheetCell(text, currentFillRgb))
                             }
@@ -514,7 +514,7 @@ object RosterParser {
             "DECEMBER" to Month.DECEMBER, "DEC" to Month.DECEMBER
         )
 
-        val yearRegex = Regex("\b(20\d{2})\b")
+        val yearRegex = Regex("\\b(20\\d{2})\\b")
         for (row in headerRows) {
             val joined = row.values.joinToString(" ") { it.value }.uppercase(Locale.ENGLISH)
             val words = joined.split(Regex("[^A-Z0-9]+")).filter { it.isNotEmpty() }
@@ -577,7 +577,7 @@ object RosterParser {
             }
         }
         // Handle "1-Jan" / "01-Jan" / "1/1" without year
-        val shortDayMonth = Regex("^(\d{1,2})[-/ ]([A-Za-z]{3})$").matchEntire(clean)
+        val shortDayMonth = Regex("^(\\d{1,2})[-/ ]([A-Za-z]{3})$").matchEntire(clean)
         if (shortDayMonth != null) {
             val day = shortDayMonth.groupValues[1].toIntOrNull()
             val monStr = shortDayMonth.groupValues[2].uppercase(Locale.ENGLISH)

@@ -569,7 +569,7 @@ private fun DutyAreaPill(area: DutyArea, compact: Boolean = false) {
     if (area == DutyArea.NONE) return
     Surface(
         color = Color(area.badgeBgHex),
-        shape = RoundedCornerShape(if (compact) 8.dp else 50)
+        shape = if (compact) RoundedCornerShape(8.dp) else RoundedCornerShape(50)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
